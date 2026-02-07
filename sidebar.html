@@ -40,9 +40,17 @@
       </div>
 
       <div class="form-group">
+        <label for="providerSelect">Provider</label>
+        <select id="providerSelect">
+          <option value="gemini">Google Gemini</option>
+          <option value="openai">OpenAI</option>
+        </select>
+      </div>
+
+      <div class="form-group">
         <button id="promptBtn" disabled>Send</button>
         <button id="resetBtn" class="secondary" disabled>Reset</button>
-        <button id="apiKeyBtn" class="secondary">Set Gemini API key</button>
+        <button id="apiKeyBtn" class="secondary">Set API key</button>
         <button id="traceBtn" class="secondary">Copy trace</button>
       </div>
 

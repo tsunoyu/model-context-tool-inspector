@@ -4,6 +4,7 @@
  */
 
 import { GoogleGenAI } from './js-genai.js';
+import { OpenAIClient } from './openai-client.js';
 
 const statusDiv = document.getElementById('status');
 const tbody = document.getElementById('tableBody');
@@ -21,6 +22,7 @@ const traceBtn = document.getElementById('traceBtn');
 const resetBtn = document.getElementById('resetBtn');
 const apiKeyBtn = document.getElementById('apiKeyBtn');
 const promptResults = document.getElementById('promptResults');
+const providerSelect = document.getElementById('providerSelect');
 
 // Inject content script first.
 (async () => {
@@ -141,19 +143,49 @@ let genAI, chat;
 
 const envModulePromise = import('./.env.json', { with: { type: 'json' } });
 
-async function initGenAI() {
+async function initAI() {
   let env;
   try {
     // Try load .env.json if present.
     env = (await envModulePromise).default;
   } catch {}
-  if (env?.apiKey) localStorage.apiKey ??= env.apiKey;
-  localStorage.model ??= env?.model || 'gemini-2.5-flash';
-  genAI = localStorage.apiKey ? new GoogleGenAI({ apiKey: localStorage.apiKey }) : undefined;
-  promptBtn.disabled = !localStorage.apiKey;
-  resetBtn.disabled = !localStorage.apiKey;
+
+  if (env?.apiKey) localStorage.geminiApiKey ??= env.apiKey;
+  if (localStorage.apiKey && !localStorage.geminiApiKey) {
+    localStorage.geminiApiKey = localStorage.apiKey;
+    delete localStorage.apiKey;
+  }
+  localStorage.geminiModel ??= env?.model || 'gemini-2.5-flash';
+  localStorage.openaiModel ??= 'gpt-4o';
+
+  localStorage.provider ??= 'gemini';
+  providerSelect.value = localStorage.provider;
+
+  const provider = localStorage.provider;
+  const apiKey = provider === 'gemini' ? localStorage.geminiApiKey : localStorage.openaiApiKey;
+  const model = provider === 'gemini' ? localStorage.geminiModel : localStorage.openaiModel;
+
+  // Set current model for usage in other functions
+  localStorage.model = model;
+
+  if (provider === 'gemini') {
+    genAI = apiKey ? new GoogleGenAI({ apiKey }) : undefined;
+  } else {
+    genAI = apiKey ? new OpenAIClient({ apiKey }) : undefined;
+  }
+
+  promptBtn.disabled = !apiKey;
+  resetBtn.disabled = !apiKey;
+  apiKeyBtn.textContent = provider === 'gemini' ? 'Set Gemini API key' : 'Set OpenAI API key';
 }
-initGenAI();
+initAI();
+
+providerSelect.onchange = () => {
+  localStorage.provider = providerSelect.value;
+  chat = undefined;
+  initAI();
+  suggestUserPrompt();
+};
 
 async function suggestUserPrompt() {
   if (currentTools.length == 0 || !genAI || userPromptText.value !== lastSuggestedUserPrompt)
@@ -271,10 +303,17 @@ resetBtn.onclick = () => {
 };
 
 apiKeyBtn.onclick = async () => {
-  const apiKey = prompt('Enter Gemini API key');
+  const provider = localStorage.provider;
+  const label = provider === 'gemini' ? 'Gemini' : 'OpenAI';
+  const apiKey = prompt(`Enter ${label} API key`);
   if (apiKey == null) return;
-  localStorage.apiKey = apiKey;
-  await initGenAI();
+
+  if (provider === 'gemini') {
+    localStorage.geminiApiKey = apiKey;
+  } else {
+    localStorage.openaiApiKey = apiKey;
+  }
+  await initAI();
   suggestUserPrompt();
 };
 
