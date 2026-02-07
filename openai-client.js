@@ -151,7 +151,12 @@ class OpenAIChat {
         functionCalls: assistantMessage.tool_calls ? assistantMessage.tool_calls.map(tc => ({
             name: tc.function.name,
             args: JSON.parse(tc.function.arguments)
-        })) : []
+        })) : [],
+        usageMetadata: {
+          promptTokenCount: data.usage?.prompt_tokens || 0,
+          candidatesTokenCount: data.usage?.completion_tokens || 0,
+          totalTokenCount: data.usage?.total_tokens || 0
+        }
     };
   }
 }

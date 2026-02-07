@@ -247,7 +247,21 @@ async function promptAI() {
   promptResults.textContent += `User prompt: "${message}"\n`;
   const sendMessageParams = { message, config: getConfig() };
   trace.push({ userPrompt: sendMessageParams });
+
+  const startTime = performance.now();
+  let totalTokens = { prompt: 0, candidates: 0, total: 0 };
+
+  const extractTokens = (res) => {
+    if (res.usageMetadata) {
+      totalTokens.prompt += res.usageMetadata.promptTokenCount || 0;
+      totalTokens.candidates += res.usageMetadata.candidatesTokenCount || 0;
+      totalTokens.total += res.usageMetadata.totalTokenCount || 0;
+    }
+  };
+
   let currentResult = await chat.sendMessage(sendMessageParams);
+  extractTokens(currentResult);
+
   let finalResponseGiven = false;
 
   while (!finalResponseGiven) {
@@ -262,6 +276,14 @@ async function promptAI() {
         logPrompt(`AI result: ${response.text?.trim()}\n`);
       }
       finalResponseGiven = true;
+
+      const endTime = performance.now();
+      const duration = ((endTime - startTime) / 1000).toFixed(2);
+      logPrompt(`\n⏱️ Time taken: ${duration}s`);
+      if (totalTokens.total > 0) {
+        logPrompt(`Token usage: ${totalTokens.total} (Prompt: ${totalTokens.prompt}, Output: ${totalTokens.candidates})`);
+      }
+
     } else {
       const toolResponses = [];
       for (const { name, args } of functionCalls) {
@@ -289,6 +311,7 @@ async function promptAI() {
       const sendMessageParams = { message: toolResponses, config: getConfig() };
       trace.push({ userPrompt: sendMessageParams });
       currentResult = await chat.sendMessage(sendMessageParams);
+      extractTokens(currentResult);
     }
   }
 }
