@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { GoogleGenAI } from './js-genai.js';
+
 
 const statusDiv = document.getElementById('status');
 const tbody = document.getElementById('tableBody');
@@ -19,7 +19,6 @@ const userPromptText = document.getElementById('userPromptText');
 const promptBtn = document.getElementById('promptBtn');
 const traceBtn = document.getElementById('traceBtn');
 const resetBtn = document.getElementById('resetBtn');
-const apiKeyBtn = document.getElementById('apiKeyBtn');
 const promptResults = document.getElementById('promptResults');
 
 // Inject content script first.
@@ -137,52 +136,78 @@ copyAsJSON.onclick = async () => {
 
 // Interact with the page
 
-let genAI, chat;
+let session;
 
-const envModulePromise = import('./.env.json', { with: { type: 'json' } });
+async function initSession() {
+  if (!('ai' in window && 'languageModel' in window.ai)) {
+    statusDiv.textContent = 'Chrome Built-in AI Prompt API is not available.';
+    statusDiv.hidden = false;
+    return;
+  }
 
-async function initGenAI() {
-  let env;
   try {
-    // Try load .env.json if present.
-    env = (await envModulePromise).default;
-  } catch {}
-  if (env?.apiKey) localStorage.apiKey ??= env.apiKey;
-  localStorage.model ??= env?.model || 'gemini-2.5-flash';
-  genAI = localStorage.apiKey ? new GoogleGenAI({ apiKey: localStorage.apiKey }) : undefined;
-  promptBtn.disabled = !localStorage.apiKey;
-  resetBtn.disabled = !localStorage.apiKey;
+    const capabilities = await window.ai.languageModel.capabilities();
+    if (capabilities.available === 'no') {
+      statusDiv.textContent = 'Chrome Built-in AI is disabled or requires download.';
+      statusDiv.hidden = false;
+      return;
+    }
+  } catch (e) {
+    statusDiv.textContent = `Error checking AI availability: ${e.message}`;
+    statusDiv.hidden = false;
+    return;
+  }
 }
-initGenAI();
+initSession();
 
 async function suggestUserPrompt() {
-  if (currentTools.length == 0 || !genAI || userPromptText.value !== lastSuggestedUserPrompt)
+  if (currentTools.length == 0 || userPromptText.value !== lastSuggestedUserPrompt) return;
+
+  if (!('ai' in window && 'languageModel' in window.ai)) {
     return;
+  }
+
   const userPromptId = ++userPromptPendingId;
-  const response = await genAI.models.generateContent({
-    model: localStorage.model,
-    contents: [
-      '**Context:**',
-      `Today's date is: ${getFormattedDate()}`,
-      '**Tool Rules:**',
-      '1. **Bank Transaction Filter:** Use **PAST** dates only (e.g., "last month," "December 15th," "yesterday").',
-      '2. **Flight Search:** Use **FUTURE** dates only (e.g., "next week," "February 15th").',
-      '3. **Accommodation Search:** Use **FUTURE** dates only (e.g., "next weekend," "March 15th").',
-      '**Task:**',
-      'Generate one natural user query for a range of tools below, ideally chaining them together.',
-      'Ensure the date makes sense relative to today.',
-      'Output the query text only.',
-      '**Tools:**',
-      JSON.stringify(currentTools),
-    ],
-  });
-  if (userPromptId !== userPromptPendingId || userPromptText.value !== lastSuggestedUserPrompt)
-    return;
-  lastSuggestedUserPrompt = response.text;
-  userPromptText.value = '';
-  for (const chunk of response.text) {
-    await new Promise((r) => requestAnimationFrame(r));
-    userPromptText.value += chunk;
+
+  try {
+    const defaultParams = await window.ai.languageModel.capabilities();
+    if (defaultParams.available === 'no') return;
+
+    if (!session) {
+      session = await window.ai.languageModel.create({
+        systemPrompt: 'You are a helpful assistant embedded in a browser tab. Keep your answers concise.'
+      });
+    }
+
+    const promptText = `
+**Context:**
+Today's date is: ${getFormattedDate()}
+**Tool Rules:**
+1. **Bank Transaction Filter:** Use **PAST** dates only (e.g., "last month," "December 15th," "yesterday").
+2. **Flight Search:** Use **FUTURE** dates only (e.g., "next week," "February 15th").
+3. **Accommodation Search:** Use **FUTURE** dates only (e.g., "next weekend," "March 15th").
+**Task:**
+Generate ONE natural user query for a range of tools below, ideally chaining them together.
+Ensure the date makes sense relative to today.
+Output the query text only. DO NOT output anything else.
+**Tools:**
+${JSON.stringify(currentTools)}
+`;
+
+    const stream = await session.promptStreaming(promptText);
+
+    if (userPromptId !== userPromptPendingId || userPromptText.value !== lastSuggestedUserPrompt) return;
+
+    lastSuggestedUserPrompt = '';
+    userPromptText.value = '';
+
+    for await (const chunk of stream) {
+      if (userPromptId !== userPromptPendingId) break;
+      userPromptText.value = chunk;
+      lastSuggestedUserPrompt = chunk;
+    }
+  } catch (e) {
+    console.warn("Failed to suggest user prompt:", e);
   }
 }
 
@@ -207,32 +232,58 @@ let trace = [];
 async function promptAI() {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
 
-  chat ??= genAI.chats.create({ model: localStorage.model });
-
   const message = userPromptText.value;
   userPromptText.value = '';
   lastSuggestedUserPrompt = '';
   promptResults.textContent += `User prompt: "${message}"\n`;
-  const sendMessageParams = { message, config: getConfig() };
-  trace.push({ userPrompt: sendMessageParams });
-  let currentResult = await chat.sendMessage(sendMessageParams);
+
+  const systemPrompt = getConfigSystemPrompt();
+
+  if (!session) {
+    session = await window.ai.languageModel.create({
+      systemPrompt: systemPrompt
+    });
+  }
+
+  trace.push({ userPrompt: message });
+
+  let currentMessage = message;
   let finalResponseGiven = false;
 
   while (!finalResponseGiven) {
-    const response = currentResult;
-    trace.push({ response });
-    const functionCalls = response.functionCalls || [];
+    let responseText = '';
+    try {
+      responseText = await session.prompt(currentMessage);
+      trace.push({ responseText });
+    } catch (e) {
+      logPrompt(`⚠️ Error generating response: ${e.message}`);
+      break;
+    }
 
-    if (functionCalls.length === 0) {
-      if (!response.text) {
-        logPrompt(`⚠️ AI response has no text: ${JSON.stringify(response.candidates)}\n`);
-      } else {
-        logPrompt(`AI result: ${response.text?.trim()}\n`);
+    // Try to parse the response as a tool call. Our system prompt asks it to reply
+    // with a JSON object { "functionCalls": [ { "name": "...", "args": {...} } ] }
+    // if it wants to call a function.
+    let parsedToolCalls = null;
+    try {
+      // Find JSON block if it wrapped it in markdown
+      const jsonMatch = responseText.match(/```(?:json)?\\s*(\\{[\\s\\S]*?\\})\\s*```/) || RegExp('^\\s*\\{[\\s\\S]*\\}\\s*$').exec(responseText);
+
+      const jsonString = jsonMatch ? jsonMatch[1] || jsonMatch[0] : responseText;
+      const parsed = JSON.parse(jsonString);
+
+      if (parsed && Array.isArray(parsed.functionCalls)) {
+        parsedToolCalls = parsed.functionCalls;
       }
+    } catch (e) {
+      // Not JSON, treat as standard text response
+    }
+
+    if (!parsedToolCalls || parsedToolCalls.length === 0) {
+      logPrompt(`AI result: ${responseText.trim()}\n`);
       finalResponseGiven = true;
     } else {
       const toolResponses = [];
-      for (const { name, args } of functionCalls) {
+      for (const { name, args } of parsedToolCalls) {
         const inputArgs = JSON.stringify(args);
         logPrompt(`AI calling tool "${name}" with ${inputArgs}`);
         try {
@@ -251,31 +302,31 @@ async function promptAI() {
         }
       }
 
-      // FIXME: New WebMCP tools may not be discovered if there's a navigation.
-      // An articial timeout could be introduced for mitigation but it's not robust.
-
-      const sendMessageParams = { message: toolResponses, config: getConfig() };
-      trace.push({ userPrompt: sendMessageParams });
-      currentResult = await chat.sendMessage(sendMessageParams);
+      // Pass the tool results back to the model as the next message
+      currentMessage = JSON.stringify({
+        role: "user",
+        content: `Here are the results of the tool calls:\\n${JSON.stringify(toolResponses)}\\nBased on these results, please provide the final answer to the user.`
+      });
+      trace.push({ toolResults: toolResponses });
     }
   }
 }
 
-resetBtn.onclick = () => {
-  chat = undefined;
+resetBtn.onclick = async () => {
+  if (session) {
+    session.destroy();
+    session = null;
+  }
   trace = [];
   userPromptText.value = '';
   lastSuggestedUserPrompt = '';
   promptResults.textContent = '';
-  suggestUserPrompt();
-};
 
-apiKeyBtn.onclick = async () => {
-  const apiKey = prompt('Enter Gemini API key');
-  if (apiKey == null) return;
-  localStorage.apiKey = apiKey;
-  await initGenAI();
-  suggestUserPrompt();
+  // Re-initialize session options and state
+  promptBtn.disabled = false;
+  resetBtn.disabled = false;
+
+  statusDiv.hidden = true;
 };
 
 traceBtn.onclick = async () => {
@@ -326,15 +377,7 @@ function getFormattedDate() {
   });
 }
 
-function getConfig() {
-  const systemInstruction = [
-    'You are an assistant embedded in a browser tab.',
-    'User prompts typically refer to the current tab unless stated otherwise.',
-    'Use your tools to query page content when you need it.',
-    `Today's date is: ${getFormattedDate()}`,
-    'CRITICAL RULE: Whenever the user provides a relative date (e.g., "next Monday", "tomorrow", "in 3 days"),  you must calculate the exact calendar date based on today\'s date.',
-  ];
-
+function getConfigSystemPrompt() {
   const functionDeclarations = currentTools.map((tool) => {
     return {
       name: tool.name,
@@ -344,7 +387,30 @@ function getConfig() {
         : { type: 'object', properties: {} },
     };
   });
-  return { systemInstruction, tools: [{ functionDeclarations }] };
+
+  return `
+You are an assistant embedded in a browser tab.
+User prompts typically refer to the current tab unless stated otherwise.
+Use your tools to query page content when you need it.
+Today's date is: ${getFormattedDate()}
+CRITICAL RULE: Whenever the user provides a relative date (e.g., "next Monday", "tomorrow", "in 3 days"), you must calculate the exact calendar date based on today's date.
+
+You have access to the following tools:
+${JSON.stringify(functionDeclarations, null, 2)}
+
+If you need to use a tool to fulfill the user's request, you MUST reply ONLY with a JSON object in the exact following format:
+{
+  "functionCalls": [
+    {
+      "name": "TOOL_NAME_HERE",
+      "args": { "arg1": "value1" }
+    }
+  ]
+}
+
+Do NOT include any other text if you are calling a tool. Call one or more tools at a time via the array.
+If you DO NOT need to call a tool, reply normally with natural text.
+  `.trim();
 }
 
 function generateTemplateFromSchema(schema) {
