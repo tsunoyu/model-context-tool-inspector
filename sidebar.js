@@ -157,6 +157,10 @@ async function initSession() {
     statusDiv.hidden = false;
     return;
   }
+
+  // Model is available, enable the UI
+  promptBtn.disabled = false;
+  resetBtn.disabled = false;
 }
 initSession();
 
